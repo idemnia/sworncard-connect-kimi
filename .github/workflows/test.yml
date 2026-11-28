@@ -17,17 +17,17 @@ jobs:
         with:
           dotnet-version: 9.0.201
       - name: Rebuild and compare the distributed helper
-        shell: powershell
+        shell: pwsh
         run: |
           $built = Join-Path $env:RUNNER_TEMP 'SwornCardKimiSetup.exe'
           ./windows/build.ps1 -Output $built
           $shipped = 'skills/sworncard-setup/scripts/SwornCardKimiSetup.exe'
           if ((Get-FileHash $built).Hash -ne (Get-FileHash $shipped).Hash) { throw 'Packaged Windows binary differs from source' }
       - name: Verify the personal configuration
-        shell: powershell
+        shell: pwsh
         run: ./test/run-windows-kimi-setup-tests.ps1
       - name: Exercise the Windows password dialog
-        shell: powershell
+        shell: pwsh
         run: ./test/windows-kimi-dialog.ps1
   macos:
     runs-on: macos-15

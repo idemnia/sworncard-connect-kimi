@@ -23,14 +23,15 @@ Dir.mktmpdir('sworncard-kimi-macos-') do |root|
   id = 'pc_' + SecureRandom.urlsafe_base64(32)
   first = "scpat1.#{id}.#{SecureRandom.urlsafe_base64(32)}"
   second = "scpat1.#{id}.#{SecureRandom.urlsafe_base64(32)}"
-  check(SworncardKimiSetup.server_name(first) == "sc_#{id[-34, 34]}", 'alias is not deterministic')
   refuses { SworncardKimiSetup.save('not-a-pat', env: env, home: home) }
   path = SworncardKimiSetup.save(first, env: env, home: home)
   data = JSON.parse(File.read(path))
-  alias_name = SworncardKimiSetup.server_name(first)
+  alias_name = 'SwornCard'
+  check(data['mcpServers'].keys == [alias_name], 'first server name must be SwornCard')
   check(data['mcpServers'][alias_name]['headers']['Authorization'] == "Bearer #{first}", 'first PAT missing')
   data['mcpServers']['other'] = { 'url' => 'https://example.invalid/mcp' }
   data['mcpServers'][alias_name]['user_note'] = 'keep this setting'
+  data['mcpServers'][alias_name]['transport'] = 'http'
   legacy_name = "sc_#{id[-34, 34]}"
   data['mcpServers'][legacy_name] = data['mcpServers'].delete(alias_name)
   File.write(path, JSON.pretty_generate(data)); File.chmod(0644, path)
@@ -38,9 +39,18 @@ Dir.mktmpdir('sworncard-kimi-macos-') do |root|
   saved = JSON.parse(File.read(path))
   check(saved['mcpServers']['other']['url'] == 'https://example.invalid/mcp', 'other MCP entry lost')
   check(saved['mcpServers'][legacy_name]['user_note'] == 'keep this setting', 'user server setting lost')
+  check(saved['mcpServers'][legacy_name]['transport'] == 'http', 'explicit HTTP transport lost')
   check(saved['mcpServers'][legacy_name]['headers']['Authorization'] == "Bearer #{second}", 'rotation did not preserve legacy entry name')
   check(!File.read(path).include?(first), 'old PAT remained after rotation')
   check((File.stat(path).mode & 0077).zero?, 'atomic replacement did not make secret file private')
+  duplicate = JSON.parse(File.read(path))
+  duplicate['mcpServers']['old-copy'] = duplicate['mcpServers'][legacy_name]
+  File.write(path, JSON.generate(duplicate))
+  refuses { SworncardKimiSetup.save(second, env: env, home: home) }
+  duplicate['mcpServers'].delete('old-copy')
+  duplicate['mcpServers'][legacy_name]['bearerTokenEnvVar'] = 'CUSTOM_TOKEN'
+  File.write(path, JSON.generate(duplicate))
+  refuses { SworncardKimiSetup.save(second, env: env, home: home) }
   File.write(path, '{bad'); File.chmod(0600, path)
   refuses { SworncardKimiSetup.save(second, env: env, home: home) }
   File.write(path, JSON.generate('mcpServers' => { 'SwornCard' => { 'url' => 'https://foreign.invalid/mcp' } })); File.chmod(0600, path)

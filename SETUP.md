@@ -11,4 +11,4 @@
 | Файл | SHA-256 |
 | --- | --- |
 | `SwornCardKimiSetup.exe` | `1b01c92fd8608892de80f22eecadd3890f32d1aca2aa0010f73d1123ea46f55c` |
-| `setup-macos.rb` | `4a69947613eab7026e5369d69cebb86c5092577910dece5ff553c3b7cd1b25cc` |
+| `setup-macos.rb` | `57b4acd933685c175dd392d89e3864730d92d4f4f0c922ee4e292a17dbca160c` |

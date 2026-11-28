@@ -32,14 +32,10 @@ module SworncardKimiSetup
     match[1]
   end
 
-  def server_name(token)
-    connection_id(token)
-    'SwornCard'
-  end
-
   def config_path(env = ENV, home = Dir.home)
     root = env['KIMI_CODE_HOME']
     root = File.join(home, '.kimi-code') if root.nil? || root.empty?
+    raise SetupError, 'Укажите абсолютный личный путь KIMI_CODE_HOME.' unless root.start_with?('/')
     File.join(File.expand_path(root), 'mcp.json')
   end
 
@@ -72,10 +68,15 @@ module SworncardKimiSetup
   end
 
   def owned_entry?(entry, id)
-    entry.is_a?(Hash) && entry['url'] == ENDPOINT && entry['headers'].is_a?(Hash) &&
-      entry['headers']['Authorization'].to_s.match?(%r{\ABearer #{Regexp.escape("scpat1.#{id}")}\.[A-Za-z0-9_-]{43}\z}) &&
-      !entry.key?('command') && !entry.key?('args') && (!entry.key?('type') || entry['type'] == 'http') &&
-      !entry.key?('transport')
+    return false unless entry.is_a?(Hash) && entry['url'] == ENDPOINT && entry['headers'].is_a?(Hash)
+    auth = entry['headers'].select { |key, _value| key.downcase == 'authorization' }
+    matches = auth.any? { |_key, value| value.to_s.match?(%r{\ABearer #{Regexp.escape("scpat1.#{id}")}\.[A-Za-z0-9_-]{43}\z}) }
+    return false unless matches
+    if auth.size != 1 || %w[command args bearerTokenEnvVar].any? { |key| entry.key?(key) } ||
+       %w[type transport].any? { |key| entry.key?(key) && entry[key] != 'http' }
+      raise SetupError, 'У существующего подключения нестандартная авторизация или транспорт. Обновите его в настройках Kimi Code.'
+    end
+    true
   end
 
   def fingerprint(path)
@@ -133,7 +134,8 @@ module SworncardKimiSetup
       entry = current ? current.dup : {}
       entry['url'] = ENDPOINT
       entry['headers'] = (current && current['headers'].is_a?(Hash) ? current['headers'].dup : {})
-      entry['headers']['Authorization'] = "Bearer #{token}"
+      auth_key = entry['headers'].keys.find { |key| key.downcase == 'authorization' } || 'Authorization'
+      entry['headers'][auth_key] = "Bearer #{token}"
       data['mcpServers'][name] = entry
       atomic_write(path, data, before)
     end
