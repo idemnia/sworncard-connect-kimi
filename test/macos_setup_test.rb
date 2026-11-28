@@ -24,6 +24,10 @@ Dir.mktmpdir('sworncard-kimi-macos-') do |root|
   first = "scpat1.#{id}.#{SecureRandom.urlsafe_base64(32)}"
   second = "scpat1.#{id}.#{SecureRandom.urlsafe_base64(32)}"
   refuses { SworncardKimiSetup.save('not-a-pat', env: env, home: home) }
+  redirected = File.join(home, 'redirected')
+  File.symlink(home, redirected)
+  refuses { SworncardKimiSetup.save(first, env: { 'KIMI_CODE_HOME' => File.join(redirected, 'other') }, home: home) }
+  check(!File.exist?(File.join(home, 'other')), 'redirected profile was modified')
   path = SworncardKimiSetup.save(first, env: env, home: home)
   data = JSON.parse(File.read(path))
   alias_name = 'SwornCard'

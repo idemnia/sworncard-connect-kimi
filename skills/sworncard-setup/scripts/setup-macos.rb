@@ -3,7 +3,6 @@
 require 'json'
 require 'open3'
 require 'securerandom'
-require 'fileutils'
 
 module SworncardKimiSetup
   ENDPOINT = 'https://connect.sworncard.ru/mcp'
@@ -40,13 +39,29 @@ module SworncardKimiSetup
   end
 
   def safe_directory!(path)
-    if File.exist?(path) || File.symlink?(path)
-      info = File.lstat(path)
-      unless info.directory? && !info.symlink? && info.uid == Process.uid && (info.mode & 0022).zero?
-        raise SetupError, 'Папка Kimi Code должна принадлежать вам и не быть доступной на запись другим пользователям.'
+    current = '/'
+    path.split('/').reject(&:empty?).each do |component|
+      current = File.join(current, component)
+      begin
+        info = File.lstat(current)
+      rescue Errno::ENOENT
+        begin
+          Dir.mkdir(current, 0700)
+        rescue Errno::EEXIST
+          # A concurrent setup may have created it.
+        end
+        info = File.lstat(current)
       end
-    else
-      FileUtils.mkdir_p(path, mode: 0700)
+      # macOS uses root-owned links such as /var and /tmp.
+      if info.symlink? && info.uid == 0 && current != path
+        info = File.stat(current)
+      end
+      trusted_owner = info.uid == Process.uid || (current != path && info.uid == 0)
+      writable = (info.mode & 0022) != 0
+      sticky_parent = current != path && info.uid == 0 && info.sticky?
+      unless info.directory? && trusted_owner && (!writable || sticky_parent)
+        raise SetupError, 'Для настройки нужен личный каталог Kimi Code с безопасными правами доступа.'
+      end
     end
   end
 
@@ -97,7 +112,6 @@ module SworncardKimiSetup
       end
       raise SetupError, 'mcp.json был изменён другой программой. Повторите подключение.' unless fingerprint(path) == before
       File.rename(temp, path)
-      File.chmod(0600, path)
     ensure
       File.delete(temp) if File.exist?(temp)
     end
@@ -108,10 +122,11 @@ module SworncardKimiSetup
     path = config_path(env, home)
     safe_directory!(File.dirname(path))
     lock_path = "#{path}.lock"
-    if File.symlink?(lock_path)
-      raise SetupError, 'Небезопасный файл блокировки Kimi Code.'
-    end
-    File.open(lock_path, File::RDWR | File::CREAT, 0600) do |lock|
+    File.open(lock_path, File::RDWR | File::CREAT | File::NOFOLLOW | File::NONBLOCK, 0600) do |lock|
+      info = lock.stat
+      unless info.file? && info.uid == Process.uid && info.nlink == 1 && (info.mode & 0077).zero?
+        raise SetupError, 'Небезопасный файл блокировки Kimi Code.'
+      end
       lock.flock(File::LOCK_EX)
       before = fingerprint(path)
       data = read_config(path)

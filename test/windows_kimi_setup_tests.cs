@@ -45,6 +45,26 @@ internal static class KimiSetupTests {
         return root;
     }
 
+    static SecurityIdentifier World() { return new SecurityIdentifier(WellKnownSidType.WorldSid, null); }
+
+    static void AddWorldRead(string path, bool directory) {
+        FileSystemSecurity acl = directory ? (FileSystemSecurity)Directory.GetAccessControl(path) : File.GetAccessControl(path);
+        acl.AddAccessRule(new FileSystemAccessRule(World(), FileSystemRights.ReadAndExecute,
+            directory ? InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit : InheritanceFlags.None,
+            PropagationFlags.None, AccessControlType.Allow));
+        if (directory) Directory.SetAccessControl(path, (DirectorySecurity)acl); else File.SetAccessControl(path, (FileSecurity)acl);
+    }
+
+    static void AssertNoWorldRead(string path, string message) {
+        foreach (FileSystemAccessRule rule in File.GetAccessControl(path).GetAccessRules(true, true, typeof(SecurityIdentifier)))
+            if (rule.AccessControlType == AccessControlType.Allow && rule.IdentityReference.Value == World().Value &&
+                (rule.FileSystemRights & FileSystemRights.ReadData) != 0) {
+                Check(false, message);
+                return;
+            }
+        Check(true, message);
+    }
+
     static void MergeAndRotate(string path) {
         string oldToken = Token('A', 'B');
         var root = new Dictionary<string, object> {
@@ -94,6 +114,17 @@ internal static class KimiSetupTests {
         Check(File.ReadAllText(path).Equals(valid), "invalid PAT must not change mcp.json");
     }
 
+    static void MakesNewAndExistingFilesConfidential(string root) {
+        string path = Path.Combine(root, "mcp.json");
+        File.Delete(path);
+        AddWorldRead(root, true); // Simulates a readable but non-writable personal Kimi profile.
+        SwornCardKimiSetup.SaveToConfigPath(path, Token('N', 'O'));
+        AssertNoWorldRead(path, "new mcp.json must not inherit readable directory ACL");
+        AddWorldRead(path, false); // A benign existing 0644-like file is upgraded rather than rejected.
+        SwornCardKimiSetup.SaveToConfigPath(path, Token('N', 'P'));
+        AssertNoWorldRead(path, "rotation must replace a readable existing mcp.json with a confidential file");
+    }
+
     static void RefusesUnsafeHome() {
         string previous = Environment.GetEnvironmentVariable("KIMI_CODE_HOME");
         try {
@@ -110,6 +141,7 @@ internal static class KimiSetupTests {
             NewAliasesAndCollisions(path);
             RejectsBadInput(path);
             RefusesUnsafeHome();
+            MakesNewAndExistingFilesConfidential(root);
             Check(Directory.GetFiles(root, ".sworncard-*.tmp").Length == 0, "atomic temporary files must be cleaned up");
             Console.WriteLine("Windows Kimi setup tests passed: " + assertions + " assertions; synthetic data only.");
             return 0;

@@ -6,6 +6,18 @@ on:
 permissions:
   contents: read
 jobs:
+  kimi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install the official Kimi Code client for the test
+        run: npm install --prefix "$RUNNER_TEMP/kimi-test" @moonshot-ai/kimi-code@2.8.1
+      - name: Install the plugin and discover its skill in a fresh Kimi session
+        run: KIMI_BINARY="$RUNNER_TEMP/kimi-test/node_modules/.bin/kimi" node test/kimi-install-acceptance.mjs
   windows:
     runs-on: windows-2025
     timeout-minutes: 12

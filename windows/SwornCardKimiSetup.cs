@@ -27,6 +27,16 @@ internal static class SwornCardKimiSetup {
     internal sealed class SetupException : Exception {
         internal SetupException(string message) : base(message) { }
     }
+    sealed class ConfigSnapshot {
+        internal readonly bool Exists;
+        internal readonly byte[] Hash;
+        internal ConfigSnapshot(bool exists, byte[] hash) { Exists = exists; Hash = hash; }
+    }
+
+    const uint MoveFileReplaceExisting = 0x1;
+    const uint MoveFileWriteThrough = 0x8;
+    [System.Runtime.InteropServices.DllImport("kernel32", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    static extern bool MoveFileEx(string existingFileName, string newFileName, uint flags);
 
     static IDictionary<string, object> Map(object value, string error) {
         var map = value as IDictionary<string, object>;
@@ -34,7 +44,7 @@ internal static class SwornCardKimiSetup {
         return map;
     }
 
-    static void EnsurePrivate(FileSystemSecurity security) {
+    static void EnsurePrivate(FileSystemSecurity security, bool confidential) {
         var owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
         if (owner == null || !TrustedSids.Contains(owner.Value))
             throw new SetupException("Файл настройки принадлежит непроверенному пользователю Windows.");
@@ -46,9 +56,11 @@ internal static class SwornCardKimiSetup {
             FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership |
             FileSystemRights.WriteAttributes | FileSystemRights.WriteExtendedAttributes;
         foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier))) {
-            if (rule.AccessControlType == AccessControlType.Allow && !TrustedSids.Contains(rule.IdentityReference.Value) &&
-                (rule.FileSystemRights & dangerous) != 0)
+            if (rule.AccessControlType != AccessControlType.Allow || TrustedSids.Contains(rule.IdentityReference.Value)) continue;
+            if ((rule.FileSystemRights & dangerous) != 0)
                 throw new SetupException("Другой пользователь может менять настройки Kimi Code. PAT не сохранён.");
+            if (confidential && (rule.FileSystemRights & FileSystemRights.ReadData) != 0)
+                throw new SetupException("mcp.json доступен для чтения другому пользователю Windows.");
         }
     }
 
@@ -62,7 +74,7 @@ internal static class SwornCardKimiSetup {
         var profile = Path.GetFullPath(userProfile).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         for (;;) {
             EnsureNotLink(current);
-            EnsurePrivate(current.GetAccessControl());
+            EnsurePrivate(current.GetAccessControl(), false);
             if (String.Equals(current.FullName.TrimEnd(Path.DirectorySeparatorChar), profile, StringComparison.OrdinalIgnoreCase)) return;
             current = current.Parent;
             if (current == null) throw new SetupException("Нужен личный каталог пользователя Windows.");
@@ -75,18 +87,20 @@ internal static class SwornCardKimiSetup {
         if (String.IsNullOrWhiteSpace(home)) home = Path.Combine(userProfile, ".kimi-code");
         if (!Path.IsPathRooted(home)) throw new SetupException("KIMI_CODE_HOME должен быть абсолютным личным каталогом.");
         string fullHome = Path.GetFullPath(home);
+        string profileRoot = userProfile.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         if (fullHome.StartsWith(@"\\", StringComparison.Ordinal) ||
-            !fullHome.StartsWith(userProfile.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            !(String.Equals(fullHome.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), profileRoot, StringComparison.OrdinalIgnoreCase) ||
+              fullHome.StartsWith(profileRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
             throw new SetupException("KIMI_CODE_HOME должен находиться в личном профиле Windows.");
         Directory.CreateDirectory(fullHome);
         EnsurePrivateDirectory(fullHome, userProfile);
         return Path.Combine(fullHome, "mcp.json");
     }
 
-    static void EnsurePrivateFile(string path) {
+    static void EnsurePrivateFile(string path, bool confidential) {
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
             throw new SetupException("mcp.json является файловой ссылкой.");
-        EnsurePrivate(File.GetAccessControl(path));
+        EnsurePrivate(File.GetAccessControl(path), confidential);
     }
 
     static string MutexName(string configPath) {
@@ -97,14 +111,34 @@ internal static class SwornCardKimiSetup {
         }
     }
 
-    static object ReadJson(string path) {
-        if (!File.Exists(path)) return new Dictionary<string, object>(StringComparer.Ordinal);
-        EnsurePrivateFile(path);
+    static byte[] ReadBytes(string path) {
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+            if (stream.Length > 1024 * 1024) throw new SetupException("mcp.json Kimi Code слишком большой.");
+            byte[] bytes = new byte[stream.Length];
+            int offset = 0;
+            while (offset < bytes.Length) {
+                int read = stream.Read(bytes, offset, bytes.Length - offset);
+                if (read == 0) throw new IOException("Unexpected end of mcp.json");
+                offset += read;
+            }
+            return bytes;
+        }
+    }
+
+    static object ReadJson(string path, out ConfigSnapshot snapshot) {
+        if (!File.Exists(path)) {
+            snapshot = new ConfigSnapshot(false, null);
+            return new Dictionary<string, object>(StringComparer.Ordinal);
+        }
+        // A readable legacy file may be upgraded; its replacement is private before PAT bytes are written.
+        EnsurePrivateFile(path, false);
         try {
-            string text;
-            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (var reader = new StreamReader(stream, new UTF8Encoding(false), true)) text = reader.ReadToEnd();
-            return Json.DeserializeObject(text);
+            byte[] bytes = ReadBytes(path);
+            try {
+                using (var sha = SHA256.Create()) snapshot = new ConfigSnapshot(true, sha.ComputeHash(bytes));
+                using (var reader = new StreamReader(new MemoryStream(bytes, false), new UTF8Encoding(false), true))
+                    return Json.DeserializeObject(reader.ReadToEnd());
+            } finally { Array.Clear(bytes, 0, bytes.Length); }
         } catch (SetupException) { throw; }
           catch (Exception) { throw new SetupException("mcp.json Kimi Code повреждён. Он не был изменён."); }
     }
@@ -116,12 +150,24 @@ internal static class SwornCardKimiSetup {
         object rawHeaders;
         if (!slot.TryGetValue("headers", out rawHeaders)) return false;
         var headers = rawHeaders as IDictionary<string, object>;
-        object auth;
-        if (headers == null || !headers.TryGetValue("Authorization", out auth)) return false;
-        string value = auth as string;
-        if (value == null || !value.StartsWith("Bearer ", StringComparison.Ordinal)) return false;
-        var match = Token.Match(value.Substring("Bearer ".Length));
-        return match.Success && String.Equals(match.Groups[1].Value, connectionId, StringComparison.Ordinal);
+        if (headers == null) return false;
+        int authHeaders = 0;
+        bool matches = false;
+        foreach (var header in headers) {
+            if (!String.Equals(header.Key, "Authorization", StringComparison.OrdinalIgnoreCase)) continue;
+            authHeaders++;
+            var value = header.Value as string;
+            if (value == null || !value.StartsWith("Bearer ", StringComparison.Ordinal)) continue;
+            var match = Token.Match(value.Substring("Bearer ".Length));
+            if (match.Success && match.Groups[1].Value == connectionId) matches = true;
+        }
+        if (!matches) return false;
+        object transport;
+        if (authHeaders != 1 || slot.ContainsKey("command") || slot.ContainsKey("args") || slot.ContainsKey("bearerTokenEnvVar") ||
+            (slot.TryGetValue("type", out transport) && !Object.Equals(transport, "http")) ||
+            (slot.TryGetValue("transport", out transport) && !Object.Equals(transport, "http")))
+            throw new SetupException("У существующего подключения нестандартная авторизация или транспорт. Обновите его в настройках Kimi Code.");
+        return true;
     }
 
     static string NewAlias(IDictionary<string, object> servers) {
@@ -163,21 +209,57 @@ internal static class SwornCardKimiSetup {
         IDictionary<string, object> headers;
         if (slot.TryGetValue("headers", out rawHeaders)) headers = Map(rawHeaders, "Заголовки существующего подключения имеют неверную структуру.");
         else { headers = new Dictionary<string, object>(StringComparer.Ordinal); slot["headers"] = headers; }
-        headers["Authorization"] = "Bearer " + token;
+        string authKey = "Authorization";
+        foreach (var key in headers.Keys) {
+            if (String.Equals(key, authKey, StringComparison.OrdinalIgnoreCase)) { authKey = key; break; }
+        }
+        headers[authKey] = "Bearer " + token;
     }
 
-    static void WriteAtomically(string path, string content) {
+    static FileSecurity PrivateFileSecurity() {
+        var security = new FileSecurity();
+        var current = WindowsIdentity.GetCurrent().User;
+        security.SetOwner(current);
+        security.SetAccessRuleProtection(true, false);
+        foreach (SecurityIdentifier sid in new[] {
+            current, new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null)
+        }) security.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, AccessControlType.Allow));
+        return security;
+    }
+
+    static bool SameBytes(byte[] left, byte[] right) {
+        if (left == null || right == null || left.Length != right.Length) return false;
+        int different = 0;
+        for (int i = 0; i < left.Length; i++) different |= left[i] ^ right[i];
+        return different == 0;
+    }
+
+    static bool MatchesSnapshot(string path, ConfigSnapshot snapshot) {
+        if (File.Exists(path) != snapshot.Exists) return false;
+        if (!snapshot.Exists) return true;
+        EnsurePrivateFile(path, false);
+        byte[] bytes = ReadBytes(path);
+        try {
+            using (var sha = SHA256.Create()) return SameBytes(snapshot.Hash, sha.ComputeHash(bytes));
+        } finally { Array.Clear(bytes, 0, bytes.Length); }
+    }
+
+    static void WriteAtomically(string path, string content, ConfigSnapshot snapshot) {
         string directory = Path.GetDirectoryName(path);
         byte[] bytes = new UTF8Encoding(false).GetBytes(content);
         string temp = Path.Combine(directory, ".sworncard-" + Guid.NewGuid().ToString("N") + ".tmp");
         try {
-            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough)) {
+            // The file is born with a protected DACL, before any credential byte reaches disk.
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileSystemRights.WriteData, FileShare.None, 4096, FileOptions.WriteThrough, PrivateFileSecurity())) {
                 stream.Write(bytes, 0, bytes.Length);
                 stream.Flush(true);
             }
-            if (File.Exists(path)) File.Replace(temp, path, null, true);
-            else File.Move(temp, path);
-            EnsurePrivateFile(path);
+            if (!MatchesSnapshot(path, snapshot)) throw new IOException("mcp.json changed while saving");
+            // Same-directory MoveFileEx is an atomic rename retaining temp's protected DACL, unlike File.Replace.
+            uint flags = MoveFileWriteThrough | (snapshot.Exists ? MoveFileReplaceExisting : 0);
+            if (!MoveFileEx(temp, path, flags)) throw new IOException("atomic mcp.json rename failed");
+            EnsurePrivateFile(path, true);
         } finally {
             Array.Clear(bytes, 0, bytes.Length);
             if (File.Exists(temp)) File.Delete(temp);
@@ -193,9 +275,10 @@ internal static class SwornCardKimiSetup {
             try {
                 for (int attempt = 0; ; attempt++) {
                     try {
-                        var root = Map(ReadJson(path), "Корень mcp.json Kimi Code должен быть объектом.");
+                        ConfigSnapshot snapshot;
+                        var root = Map(ReadJson(path, out snapshot), "Корень mcp.json Kimi Code должен быть объектом.");
                         Apply(root, token);
-                        WriteAtomically(path, Json.Serialize(root));
+                        WriteAtomically(path, Json.Serialize(root), snapshot);
                         return;
                     } catch (IOException) {
                         if (attempt == 2) throw new SetupException("Kimi Code сейчас использует mcp.json. Закройте его и повторите попытку.");
