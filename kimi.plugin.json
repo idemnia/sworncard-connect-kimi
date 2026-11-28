@@ -1,0 +1,10 @@
+{
+  "name": "sworncard-connect",
+  "version": "0.1.0",
+  "description": "Connect a personal SwornCard passport in local Kimi Code.",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "SwornCard Connect",
+    "shortDescription": "Подключение SwornCard с вводом PAT в отдельном окне."
+  }
+}

@@ -1,0 +1,40 @@
+name: Kimi plugin
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify first-use download instructions
+        run: node --test test/package.test.mjs
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.201
+      - name: Rebuild and compare the distributed helper
+        shell: powershell
+        run: |
+          $built = Join-Path $env:RUNNER_TEMP 'SwornCardKimiSetup.exe'
+          ./windows/build.ps1 -Output $built
+          $shipped = 'skills/sworncard-setup/scripts/SwornCardKimiSetup.exe'
+          if ((Get-FileHash $built).Hash -ne (Get-FileHash $shipped).Hash) { throw 'Packaged Windows binary differs from source' }
+      - name: Verify the personal configuration
+        shell: powershell
+        run: ./test/run-windows-kimi-setup-tests.ps1
+      - name: Exercise the Windows password dialog
+        shell: powershell
+        run: ./test/windows-kimi-dialog.ps1
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test saving and rotating a personal connection
+        run: /usr/bin/ruby --disable-gems test/macos_setup_test.rb
+      - name: Test the native password dialog
+        run: /usr/bin/ruby --disable-gems test/macos_dialog_smoke.rb
