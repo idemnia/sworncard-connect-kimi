@@ -1,0 +1,198 @@
+name: Kimi Work native client
+
+on:
+  push:
+    paths:
+      - work/**
+      - .github/workflows/work.yml
+  pull_request:
+    paths:
+      - work/**
+      - .github/workflows/work.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-amd64:
+    name: Windows 2025 x64
+    runs-on: windows-2025
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: work
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: 1.27.4
+          cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Verify the native target
+        shell: pwsh
+        run: |
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne [Runtime.InteropServices.Architecture]::X64) {
+            throw 'The Windows release candidate must be built and tested on x64'
+          }
+      - name: Vet
+        shell: pwsh
+        run: go vet ./...
+      - name: Test the source build entrypoint
+        shell: pwsh
+        run: python -B ../test/work-build_test.py
+      - name: Exercise Windows Credential Manager
+        shell: pwsh
+        run: go test -count=1 -run '^TestPATCredentialStorageIsSeparatedRotatedAndDeleted$' .
+      - name: Test
+        shell: pwsh
+        run: go test -count=1 ./...
+      - name: Exercise the reproducible source build
+        shell: pwsh
+        run: |
+          $artifact = Join-Path $env:RUNNER_TEMP 'sworncard-work-windows-amd64.exe'
+          $check = Join-Path $env:RUNNER_TEMP 'sworncard-work-windows-amd64.check.exe'
+          python -B ./build.py $artifact
+          python -B ./build.py $check
+          if ((Get-FileHash -Algorithm SHA256 $artifact).Hash -ne (Get-FileHash -Algorithm SHA256 $check).Hash) {
+            throw 'Repeated Windows builds were not byte-for-byte stable'
+          }
+          Remove-Item -LiteralPath $check -Force
+      - name: Upload the Windows CI test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: sworncard-work-windows-amd64-ci-test
+          path: ${{ runner.temp }}/sworncard-work-windows-amd64.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  macos-arm64:
+    name: macOS 15 Apple silicon
+    runs-on: macos-15
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: work
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: 1.27.4
+          cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify the native target
+        shell: bash
+        run: test "$(uname -m)" = arm64
+      - name: Vet
+        shell: bash
+        run: go vet ./...
+      - name: Test the source build entrypoint
+        shell: bash
+        run: python3 -B ../test/work-build_test.py
+      - name: Test Keychain and the pinned Kimi Work registration contract
+        shell: bash
+        env:
+          SWORNCARD_TEST_PYTHON: python3
+        run: |
+          set -euo pipefail
+
+          dmg="$RUNNER_TEMP/kimi-work-3.2.29-arm64.dmg"
+          mount="$RUNNER_TEMP/kimi-work-3.2.29"
+          keychain="$RUNNER_TEMP/sworncard-work-test.keychain-db"
+          keychain_password="$(openssl rand -hex 32)"
+          original_default="$(security default-keychain -d user | sed -e 's/^"//' -e 's/"$//')"
+
+          cleanup() {
+            if mount | grep -Fq " on $mount "; then
+              hdiutil detach "$mount" >/dev/null
+            fi
+            if [[ -n "$original_default" ]]; then
+              security default-keychain -d user -s "$original_default" >/dev/null 2>&1 || true
+              security list-keychains -d user -s "$original_default" >/dev/null 2>&1 || true
+            fi
+            security delete-keychain "$keychain" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 2 --max-time 240 -o "$dmg" \
+            https://kimi-img.moonshot.cn/app/download/mac/kimi_3.2.29.dmg
+          echo 'd57083fcbd16c953926927b98afeee87368b09498d5f81e9747c9794f2c43b00  '"$dmg" | shasum -a 256 -c -
+
+          mkdir "$mount"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg" >/dev/null
+          installer="$mount/Kimi Installer.app"
+          app="$installer/Contents/Helpers/Kimi.app"
+          export SWORNCARD_TEST_DAIMON="$app/Contents/Resources/resources/daimon-bundle/app/daimon"
+          codesign --verify --strict "$installer"
+          codesign --verify --strict "$app"
+          test -f "$SWORNCARD_TEST_DAIMON/dist/src/runner/cli.js"
+          test -f "$SWORNCARD_TEST_DAIMON/assets/builtin-skills/plugin-builder/scripts/validate_plugin.py"
+
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security default-keychain -d user -s "$keychain"
+          security list-keychains -d user -s "$keychain"
+
+          go test -count=1 -run '^TestKeychainRoundTripAndRotation$' .
+          go test -count=1 ./...
+      - name: Exercise the reproducible source build
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact="$RUNNER_TEMP/sworncard-work-macos-arm64"
+          check="$RUNNER_TEMP/sworncard-work-macos-arm64.check"
+          python="$(command -v python3)"
+          PATH='/usr/bin:/bin:/usr/sbin:/sbin' "$python" -B ./build.py "$artifact"
+          python3 -B ./build.py "$check"
+          artifact_hash="$(shasum -a 256 "$artifact" | cut -d ' ' -f 1)"
+          check_hash="$(shasum -a 256 "$check" | cut -d ' ' -f 1)"
+          if [[ "$artifact_hash" != "$check_hash" ]]; then
+            echo "::error::macOS source builds differ: first=$artifact_hash second=$check_hash"
+            echo 'First differing byte offsets (decimal, then octal byte values):'
+            cmp -l "$artifact" "$check" | head -n 32 || true
+            for binary in "$artifact" "$check"; do
+              echo "Mach-O metadata for $(basename "$binary"):"
+              otool -l "$binary" | grep -A 4 -E 'cmd LC_UUID|cmd LC_CODE_SIGNATURE' || true
+              go version -m "$binary" || true
+            done
+            exit 1
+          fi
+          if ! otool -l "$artifact" | grep -F 'cmd LC_UUID' >/dev/null; then
+            echo '::error::macOS test build is missing the deterministic LC_UUID required by current SDKs'
+            exit 1
+          fi
+          rm "$check"
+          file "$artifact" | grep -q 'arm64'
+      - name: Upload macOS reproducibility diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sworncard-work-macos-arm64-repro-diagnostic
+          path: |
+            ${{ runner.temp }}/sworncard-work-macos-arm64
+            ${{ runner.temp }}/sworncard-work-macos-arm64.check
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 1
+      - name: Upload the macOS CI test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: sworncard-work-macos-arm64-ci-test
+          path: ${{ runner.temp }}/sworncard-work-macos-arm64
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
