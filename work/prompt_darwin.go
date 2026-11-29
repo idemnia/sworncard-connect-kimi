@@ -10,8 +10,6 @@ import (
 	"strings"
 )
 
-const patServiceEndpoint = "https://connect.sworncard.ru/mcp"
-
 var errPATPromptCanceled = errors.New("SwornCard credential entry canceled")
 
 // promptPAT asks macOS to present its native secure-text dialog. The PAT travels
@@ -19,10 +17,10 @@ var errPATPromptCanceled = errors.New("SwornCard credential entry canceled")
 func promptPAT() (string, error) {
 	const script = `
 try
-	set response to text returned of (display dialog "Введите личный PAT SwornCard для Kimi Work. Сервер: ` + patServiceEndpoint + `" default answer "" with hidden answer buttons {"Отмена", "Сохранить"} default button "Сохранить" cancel button "Отмена" with title "SwornCard для Kimi Work")
+	set response to text returned of (display dialog "Введите личный PAT SwornCard для Kimi Work. Сервер: ` + endpoint + `" default answer "" with hidden answer buttons {"Отмена", "Сохранить"} default button "Сохранить" cancel button "Отмена" with title "SwornCard для Kimi Work")
 	return response
 on error number -128
-	error number -128
+	return ""
 end try
 `
 
@@ -32,16 +30,12 @@ end try
 	// Do not retain or surface interpreter output: it can be provider-specific.
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return "", errPATPromptCanceled
-		}
 		return "", errors.New("unable to open PAT entry dialog")
 	}
 
 	pat := strings.TrimSuffix(output.String(), "\n")
 	if pat == "" {
-		return "", errors.New("PAT must not be empty")
+		return "", errPATPromptCanceled
 	}
 	return pat, nil
 }

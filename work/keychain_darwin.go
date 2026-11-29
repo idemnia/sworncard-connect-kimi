@@ -166,7 +166,7 @@ func validCredentialInput(id, token string) error {
 		return err
 	}
 	if token == "" || len(token) > maxPATBytes {
-		return errors.New("PAT must not be empty")
+		return errors.New("invalid PAT length")
 	}
 	return nil
 }

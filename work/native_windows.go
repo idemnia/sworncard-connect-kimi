@@ -13,7 +13,6 @@ import (
 const (
 	patCredentialNamespace = "Idemnia/SwornCard/KimiWork/"
 	patCredentialUser      = "SwornCard"
-	patServiceEndpoint     = "https://connect.sworncard.ru/mcp"
 
 	credTypeGeneric         = 1
 	credPersistLocalMachine = 2
@@ -82,7 +81,7 @@ func promptPAT() (string, error) {
 	if err != nil {
 		return "", errors.New("could not prepare the SwornCard credential dialog")
 	}
-	message, err := utf16String("Enter your SwornCard personal access token for Kimi Work.\r\n\r\nOfficial service:\r\n" + patServiceEndpoint)
+	message, err := utf16String("Enter your SwornCard personal access token for Kimi Work.\r\n\r\nOfficial service:\r\n" + endpoint)
 	if err != nil {
 		return "", errors.New("could not prepare the SwornCard credential dialog")
 	}

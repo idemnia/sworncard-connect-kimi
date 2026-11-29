@@ -9,6 +9,8 @@ import (
 	"testing"
 )
 
+func deletePATForTest(id string) error { return deletePAT(id) }
+
 func TestKeychainRoundTripAndRotation(t *testing.T) {
 	firstID := "test-" + syntheticValue(t)
 	secondID := "test-" + syntheticValue(t)

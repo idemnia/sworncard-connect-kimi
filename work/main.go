@@ -71,13 +71,16 @@ func pluginFiles(name, exe, id string) (map[string][]byte, error) {
 func preparePlugin(base, exe, id string) (registration, error) {
 	sum := sha256.Sum256([]byte(id))
 	name := fmt.Sprintf("sworncard-work-%x", sum[:10])
-	root := filepath.Join(base, "Idemnia", "SwornCard", "KimiWork", "work-v"+version, "personal")
-	path := filepath.Join(root, name)
-	info := registration{name, path}
 	files, err := pluginFiles(name, exe, id)
 	if err != nil {
-		return info, err
+		return registration{}, err
 	}
+	// Locally compiled binaries can differ after an OS or SDK update. Keep both
+	// sources addressable while preserving the same Personal ID and vault item.
+	build := sha256.Sum256(files[programName()])
+	root := filepath.Join(base, "Idemnia", "SwornCard", "KimiWork", fmt.Sprintf("v%s-%x", version, build[:12]), "personal")
+	path := filepath.Join(root, name)
+	info := registration{name, path}
 	if err = os.MkdirAll(root, 0700); err != nil {
 		return info, err
 	}

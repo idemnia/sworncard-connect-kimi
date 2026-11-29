@@ -30,6 +30,9 @@ jobs:
         with:
           go-version: 1.27.4
           cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
       - name: Verify the native target
         shell: pwsh
         run: |
@@ -39,32 +42,34 @@ jobs:
       - name: Vet
         shell: pwsh
         run: go vet ./...
+      - name: Test the source build entrypoint
+        shell: pwsh
+        run: python -B ../test/work-build_test.py
       - name: Exercise Windows Credential Manager
         shell: pwsh
         run: go test -count=1 -run '^TestPATCredentialStorageIsSeparatedRotatedAndDeleted$' .
       - name: Test
         shell: pwsh
         run: go test -count=1 ./...
-      - name: Build a reproducible release candidate
+      - name: Exercise the reproducible source build
         shell: pwsh
-        env:
-          CGO_ENABLED: '0'
         run: |
           $artifact = Join-Path $env:RUNNER_TEMP 'sworncard-work-windows-amd64.exe'
           $check = Join-Path $env:RUNNER_TEMP 'sworncard-work-windows-amd64.check.exe'
-          go build -trimpath -buildvcs=false -o $artifact .
-          go build -trimpath -buildvcs=false -o $check .
+          python -B ./build.py $artifact
+          python -B ./build.py $check
           if ((Get-FileHash -Algorithm SHA256 $artifact).Hash -ne (Get-FileHash -Algorithm SHA256 $check).Hash) {
             throw 'Repeated Windows builds were not byte-for-byte stable'
           }
           Remove-Item -LiteralPath $check -Force
-      - name: Upload Windows release candidate
+      - name: Upload the Windows CI test build
         uses: actions/upload-artifact@v4
         with:
-          name: sworncard-work-windows-amd64.exe
+          name: sworncard-work-windows-amd64-ci-test
           path: ${{ runner.temp }}/sworncard-work-windows-amd64.exe
           if-no-files-found: error
           compression-level: 0
+          retention-days: 1
 
   macos-arm64:
     name: macOS 15 Apple silicon
@@ -81,6 +86,9 @@ jobs:
         with:
           go-version: 1.27.4
           cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -90,6 +98,9 @@ jobs:
       - name: Vet
         shell: bash
         run: go vet ./...
+      - name: Test the source build entrypoint
+        shell: bash
+        run: python3 -B ../test/work-build_test.py
       - name: Test Keychain and the pinned Kimi Work registration contract
         shell: bash
         env:
@@ -138,25 +149,23 @@ jobs:
 
           go test -count=1 -run '^TestKeychainRoundTripAndRotation$' .
           go test -count=1 ./...
-      - name: Build and ad-hoc sign a reproducible release candidate
+      - name: Exercise the reproducible source build
         shell: bash
-        env:
-          CGO_ENABLED: '1'
         run: |
           set -euo pipefail
           artifact="$RUNNER_TEMP/sworncard-work-macos-arm64"
           check="$RUNNER_TEMP/sworncard-work-macos-arm64.check"
-          go build -trimpath -buildvcs=false -o "$artifact" .
-          go build -trimpath -buildvcs=false -o "$check" .
+          python="$(command -v python3)"
+          PATH='/usr/bin:/bin:/usr/sbin:/sbin' "$python" -B ./build.py "$artifact"
+          python3 -B ./build.py "$check"
           test "$(shasum -a 256 "$artifact" | cut -d ' ' -f 1)" = "$(shasum -a 256 "$check" | cut -d ' ' -f 1)"
           rm "$check"
-          codesign --force --sign - --timestamp=none "$artifact"
-          codesign --verify --strict "$artifact"
           file "$artifact" | grep -q 'arm64'
-      - name: Upload macOS release candidate
+      - name: Upload the macOS CI test build
         uses: actions/upload-artifact@v4
         with:
-          name: sworncard-work-macos-arm64
+          name: sworncard-work-macos-arm64-ci-test
           path: ${{ runner.temp }}/sworncard-work-macos-arm64
           if-no-files-found: error
           compression-level: 0
+          retention-days: 1

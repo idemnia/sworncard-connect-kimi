@@ -89,7 +89,7 @@ func (c *workClient) exchange(ctx context.Context, in request, raw []byte, proto
 		return nil, "", errors.New("incomplete or oversized SwornCard response")
 	}
 	var reply response
-	if json.Unmarshal(body, &reply) != nil || reply.Version != "2.0" || !bytes.Equal(reply.ID, in.ID) || (len(reply.Result) == 0) == (len(reply.Error) == 0) {
+	if json.Unmarshal(body, &reply) != nil || reply.Version != "2.0" || !sameRPCID(reply.ID, in.ID) || (len(reply.Result) == 0) == (len(reply.Error) == 0) {
 		return nil, "", errors.New("SwornCard response did not match this request")
 	}
 	negotiated := ""
@@ -119,6 +119,21 @@ func validRPCID(id json.RawMessage) bool {
 	}
 	var n int64
 	return id[0] != 'n' && json.Unmarshal(id, &n) == nil
+}
+
+func sameRPCID(a, b json.RawMessage) bool {
+	if len(a) == 0 || len(b) == 0 || !validRPCID(a) || !validRPCID(b) {
+		return false
+	}
+	if a[0] == '"' && b[0] == '"' {
+		var left, right string
+		return json.Unmarshal(a, &left) == nil && json.Unmarshal(b, &right) == nil && left == right
+	}
+	if a[0] == '"' || b[0] == '"' {
+		return false
+	}
+	var left, right int64
+	return json.Unmarshal(a, &left) == nil && json.Unmarshal(b, &right) == nil && left == right
 }
 
 // Work uses line-delimited stdio. Connect returns stateless JSON over HTTPS.

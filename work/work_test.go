@@ -78,12 +78,14 @@ func TestDiscoveryAndBalanceOverStdio(t *testing.T) {
 		case "tools/list":
 			result["tools"] = []map[string]string{{"name": "list_connections"}, {"name": "execute_operation"}}
 		case "tools/calllist_connections":
-			result["structuredContent"] = map[string]any{"services": []string{"fixture-mostline"}}
+			result["structuredContent"] = map[string]any{"profile": "connect-service-catalog/v3", "connectionId": id, "passportState": "enrolled", "outcome": "success", "complete": true,
+				"services": []map[string]any{{"serviceId": "svc_fixture0001", "displayName": "Fixture Mostline", "registrationStatus": "active", "ownerLinkState": "active", "canStart": false, "adapterStatus": "available", "supportStatus": "supported", "aliases": []string{}, "operations": []map[string]string{{"operationId": "get_balance"}}}}}
 		case "tools/callexecute_operation":
-			if m.Params.Args["requestId"] != "test-request-id" {
+			args, ok := m.Params.Args["arguments"].(map[string]any)
+			if !ok || len(args) != 0 || len(m.Params.Args) != 4 || m.Params.Args["serviceId"] != "svc_fixture0001" || m.Params.Args["operationId"] != "get_balance" || m.Params.Args["requestId"] != "494d20b0-db1f-41f9-9e62-68c2b4de2b75" {
 				t.Error("changed operation ID")
 			}
-			result["structuredContent"] = map[string]any{"balance_rub": 12, "reserved_rub": 3}
+			result["structuredContent"] = map[string]any{"profile": "connect-operation/v1", "outcome": "allowed", "serviceId": m.Params.Args["serviceId"], "operationId": "get_balance", "requestId": m.Params.Args["requestId"], "data": map[string]string{"balance_rub": "12.00", "reserved_rub": "3.00"}}
 		default:
 			t.Errorf("unexpected call: %s", callsKey)
 		}
@@ -95,7 +97,7 @@ func TestDiscoveryAndBalanceOverStdio(t *testing.T) {
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_connections","arguments":{}}}`,
-		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"execute_operation","arguments":{"requestId":"test-request-id"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"execute_operation","arguments":{"serviceId":"svc_fixture0001","operationId":"get_balance","requestId":"494d20b0-db1f-41f9-9e62-68c2b4de2b75","arguments":{}}}}`,
 	}, "\n")
 	var out bytes.Buffer
 	if err := serve(strings.NewReader(input), &out, c); err != nil {
@@ -112,10 +114,10 @@ func TestDiscoveryAndBalanceOverStdio(t *testing.T) {
 			t.Fatal("invalid stdio response")
 		}
 		seen[string(r.ID)] = true
-		if string(r.ID) == "3" && !bytes.Contains(r.Result, []byte("fixture-mostline")) {
+		if string(r.ID) == "3" && !bytes.Contains(r.Result, []byte("svc_fixture0001")) {
 			t.Error("missing catalog")
 		}
-		if string(r.ID) == "4" && !bytes.Contains(r.Result, []byte(`"balance_rub":12`)) {
+		if string(r.ID) == "4" && !bytes.Contains(r.Result, []byte(`"balance_rub":"12.00"`)) {
 			t.Error("missing fixture balance")
 		}
 	}
@@ -154,6 +156,12 @@ func TestRedirectAndUnconfirmedResponses(t *testing.T) {
 		if count != 1 || !strings.Contains(out.String(), `"error"`) || strings.Contains(out.String(), secret) || strings.Contains(out.String(), "999") {
 			t.Fatal("unsafe error handling")
 		}
+	}
+}
+
+func TestRPCIDPreservesTypeAndValue(t *testing.T) {
+	if !sameRPCID([]byte(`"A"`), []byte(`"\u0041"`)) || sameRPCID([]byte(`"5"`), []byte("5")) || sameRPCID([]byte("null"), []byte("0")) {
+		t.Fatal("invalid response ID comparison")
 	}
 }
 
@@ -229,6 +237,30 @@ func TestRegisterWithWork(t *testing.T) {
 		t.Fatalf("Work validator: %s", out)
 	}
 	cli := filepath.Join(daimon, "dist", "src", "runner", "cli.js")
+	// Exercise the same Personal registration used by the cabinet command.
+	// Only the interactive PAT dialog is outside this disposable profile.
+	profile := filepath.Join(dir, "setup-profile")
+	if err := os.MkdirAll(filepath.Join(profile, "daimon"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	probe := `import json, os, runpy, sys
+entry = runpy.run_path(sys.argv[1])
+card = entry["register"](sys.argv[2], {"pluginId": sys.argv[3], "pluginDir": sys.argv[4]}, entry["work_runtime"]())
+print(card)`
+	script, err := filepath.Abs("setup.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	register := exec.Command(python, "-I", "-B", "-c", probe, script, id, reg.PluginID, reg.PluginDir)
+	register.Env = append(os.Environ(), "DAIMON_ADAPTER_PACKAGE_ROOT="+daimon, "KIMI_SHARE_DIR="+profile, "DAIMON_BUNDLE_NODE_BIN="+node, "HOME="+dir, "USERPROFILE="+dir)
+	link, err := register.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(link)) != "kimi-work://plugin?id="+reg.PluginID {
+		t.Fatalf("setup registration did not return the expected card: %s", link)
+	}
 	for _, action := range []string{"register-personal", "install"} {
 		share := filepath.Join(dir, action)
 		if err := os.Mkdir(share, 0700); err != nil {
