@@ -148,9 +148,12 @@ def download_sdk(destination: Path, metadata: dict[str, object]) -> None:
 def _safe_member_path(name: str) -> tuple[str, ...]:
     if not name or "\x00" in name or "\\" in name:
         raise BuildError("the Go SDK archive contains an unsafe path")
-    path = PurePosixPath(name)
-    if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
+    raw_parts = name.split("/")
+    if name.startswith("/") or any(
+        part in {"", ".", ".."} or ":" in part for part in raw_parts
+    ):
         raise BuildError("the Go SDK archive contains an unsafe path")
+    path = PurePosixPath(*raw_parts)
     if not path.parts or path.parts[0] != "go":
         raise BuildError("the Go SDK archive has an unexpected root")
     return path.parts

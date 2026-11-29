@@ -90,6 +90,11 @@ class BuildScriptTests(unittest.TestCase):
             with self.assertRaises(BUILD.BuildError):
                 BUILD.extract_zip_safely(linked, root / "two")
 
+    def test_archive_member_must_be_an_unambiguous_relative_path(self) -> None:
+        for name in ("go/a/./b", "go/d:/file", "go/a//b", "go/file:stream"):
+            with self.subTest(name=name), self.assertRaises(BUILD.BuildError):
+                BUILD._safe_member_path(name)
+
     def test_zip_extraction_accepts_only_the_go_root(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

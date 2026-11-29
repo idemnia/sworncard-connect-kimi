@@ -12,7 +12,10 @@ import tempfile
 
 def work_runtime():
     if sys.platform == "win32":
-        profile = Path(os.environ["APPDATA"]) / "kimi-desktop"
+        profile_dir = os.environ.get("APPDATA")
+        if not profile_dir or not Path(profile_dir).is_absolute():
+            raise RuntimeError("Open setup in your local Windows Kimi Work profile (APPDATA is unavailable)")
+        profile = Path(profile_dir) / "kimi-desktop"
         apps = []
     elif sys.platform == "darwin":
         profile = Path.home() / "Library/Application Support/kimi-desktop"
@@ -72,7 +75,7 @@ def setup(connection):
     runtime = work_runtime()
     with tempfile.TemporaryDirectory(prefix="sworncard-work-") as folder:
         binary = Path(folder) / ("sworncard-work.exe" if sys.platform == "win32" else "sworncard-work")
-        subprocess.run([sys.executable, "-I", Path(__file__).with_name("build.py"), binary], check=True)
+        subprocess.run([sys.executable, "-I", "-B", Path(__file__).with_name("build.py"), binary], check=True)
         # Only the native program accesses the PAT. Its stdout contract is pluginId and pluginDir.
         result = subprocess.run([binary, "setup", connection], check=True, stdout=subprocess.PIPE, encoding="utf-8")
         link = register(connection, json.loads(result.stdout), runtime)
