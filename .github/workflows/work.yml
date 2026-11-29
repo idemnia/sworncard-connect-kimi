@@ -158,9 +158,36 @@ jobs:
           python="$(command -v python3)"
           PATH='/usr/bin:/bin:/usr/sbin:/sbin' "$python" -B ./build.py "$artifact"
           python3 -B ./build.py "$check"
-          test "$(shasum -a 256 "$artifact" | cut -d ' ' -f 1)" = "$(shasum -a 256 "$check" | cut -d ' ' -f 1)"
+          artifact_hash="$(shasum -a 256 "$artifact" | cut -d ' ' -f 1)"
+          check_hash="$(shasum -a 256 "$check" | cut -d ' ' -f 1)"
+          if [[ "$artifact_hash" != "$check_hash" ]]; then
+            echo "::error::macOS source builds differ: first=$artifact_hash second=$check_hash"
+            echo 'First differing byte offsets (decimal, then octal byte values):'
+            cmp -l "$artifact" "$check" | head -n 32 || true
+            for binary in "$artifact" "$check"; do
+              echo "Mach-O metadata for $(basename "$binary"):"
+              otool -l "$binary" | grep -A 4 -E 'cmd LC_UUID|cmd LC_CODE_SIGNATURE' || true
+              go version -m "$binary" || true
+            done
+            exit 1
+          fi
+          if ! otool -l "$artifact" | grep -F 'cmd LC_UUID' >/dev/null; then
+            echo '::error::macOS test build is missing the deterministic LC_UUID required by current SDKs'
+            exit 1
+          fi
           rm "$check"
           file "$artifact" | grep -q 'arm64'
+      - name: Upload macOS reproducibility diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sworncard-work-macos-arm64-repro-diagnostic
+          path: |
+            ${{ runner.temp }}/sworncard-work-macos-arm64
+            ${{ runner.temp }}/sworncard-work-macos-arm64.check
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 1
       - name: Upload the macOS CI test build
         uses: actions/upload-artifact@v4
         with:

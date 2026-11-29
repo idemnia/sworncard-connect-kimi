@@ -369,6 +369,20 @@ def publish_exclusive(source: Path, output: Path) -> None:
             os.close(descriptor)
 
 
+def go_build_command(go: Path, built: Path, target: tuple[str, str]) -> list[str]:
+    command = [
+        str(go),
+        "build",
+        "-buildvcs=false",
+        "-trimpath",
+    ]
+    if target[0] == "darwin":
+        # Keep Go's deterministic build ID. After external linking, cmd/link
+        # replaces Apple's random LC_UUID with the UUID derived from that ID.
+        command.append("-ldflags=-B=gobuildid")
+    return command + ["-o", str(built), "."]
+
+
 def build(output: Path) -> None:
     target = native_target()
     source = Path(__file__).resolve().parent
@@ -381,16 +395,7 @@ def build(output: Path) -> None:
         built = private / ("sworncard-work.exe" if target[0] == "windows" else "sworncard-work")
         try:
             subprocess.run(
-                [
-                    str(go),
-                    "build",
-                    "-buildvcs=false",
-                    "-trimpath",
-                    "-ldflags=-buildid=",
-                    "-o",
-                    str(built),
-                    ".",
-                ],
+                go_build_command(go, built, target),
                 cwd=source,
                 env=environment,
                 check=True,

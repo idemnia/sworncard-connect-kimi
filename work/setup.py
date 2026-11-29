@@ -23,12 +23,10 @@ def work_runtime():
                 for folder in (Path("/Applications"), Path.home() / "Applications")]
     else:
         raise RuntimeError("Use Kimi Work on Windows x64 or an Apple silicon Mac")
-    roots = []
+    roots = [bundle / "app/daimon" for bundle in [profile / "daimon-bundle", *apps]]
     active = os.environ.get("DAIMON_ADAPTER_PACKAGE_ROOT")
     if active and Path(active).is_absolute():
         roots.append(Path(active))
-    for bundle in [profile / "daimon-bundle", *apps]:
-        roots.append(bundle / "app/daimon")
     for root in roots:
         cli = root / "dist/src/runner/cli.js"
         validator = root / "assets/builtin-skills/plugin-builder/scripts/validate_plugin.py"
@@ -39,12 +37,16 @@ def work_runtime():
     share = Path(os.environ.get("KIMI_SHARE_DIR") or profile / "daimon-share")
     if not share.is_absolute() or not (share / "daimon").is_dir():
         raise RuntimeError("The active Kimi Work profile is unavailable; open Work and try again")
-    nodes = [os.environ.get("DAIMON_BUNDLE_NODE_BIN"), os.environ.get("DAIMON_NODE_BIN")]
+    # Work's node.cmd delegates to KIMI_DESKTOP_RUNTIME_NODE on Windows.
+    nodes = [os.environ.get(name) for name in
+             ("KIMI_DESKTOP_RUNTIME_NODE", "DAIMON_BUNDLE_NODE_BIN", "DAIMON_NODE_BIN")]
     pattern = "*/node.exe" if sys.platform == "win32" else "*/bin/node"
     nodes.extend(sorted((root.parent.parent / "runtime/node").glob(pattern), reverse=True))
     nodes.append(shutil.which("node"))
     for node in nodes:
-        if node and Path(node).is_absolute() and Path(node).is_file():
+        if not node or (sys.platform == "win32" and Path(node).suffix.lower() != ".exe"):
+            continue
+        if Path(node).is_absolute() and Path(node).is_file():
             return Path(node), cli, validator, share
     raise RuntimeError("Kimi Work's Node runtime was not found in this session")
 

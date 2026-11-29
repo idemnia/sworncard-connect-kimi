@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import os
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -23,6 +25,39 @@ assert SPEC is not None and SPEC.loader is not None
 BUILD = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = BUILD
 SPEC.loader.exec_module(BUILD)
+
+
+SETUP_SPEC = importlib.util.spec_from_file_location("sworncard_work_setup", ROOT / "work" / "setup.py")
+assert SETUP_SPEC is not None and SETUP_SPEC.loader is not None
+SETUP = importlib.util.module_from_spec(SETUP_SPEC)
+SETUP_SPEC.loader.exec_module(SETUP)
+
+
+class SetupTests(unittest.TestCase):
+    def test_dialog_and_registration_share_the_public_connection(self):
+        connection = "pc_" + "A" * 43
+        manifest = {"pluginId": "fixture", "pluginDir": "fixture-dir"}
+        runtime = object()
+        result = subprocess.CompletedProcess([], 0, stdout=json.dumps(manifest))
+        with mock.patch.object(SETUP, "work_runtime", return_value=runtime), mock.patch.object(
+            SETUP.subprocess, "run", return_value=result
+        ) as run, mock.patch.object(SETUP, "register", return_value="fixture-link") as register, mock.patch("builtins.print") as output:
+            SETUP.setup(connection)
+        build, dialog = run.call_args_list
+        self.assertEqual(build.args[0][:3], [sys.executable, "-I", "-B"])
+        self.assertEqual(build.args[0][3].name, "build.py")
+        self.assertEqual(dialog.args[0], [build.args[0][-1], "setup", connection])
+        self.assertFalse(Path(build.args[0][-1]).parent.exists())
+        register.assert_called_once_with(connection, manifest, runtime)
+        output.assert_called_once_with("fixture-link")
+
+    def test_cancelled_dialog_does_not_register(self):
+        with mock.patch.object(SETUP, "work_runtime"), mock.patch.object(
+            SETUP.subprocess, "run", side_effect=[None, subprocess.CalledProcessError(1, "native dialog")]
+        ), mock.patch.object(SETUP, "register") as register:
+            with self.assertRaises(subprocess.CalledProcessError):
+                SETUP.setup("pc_" + "A" * 43)
+        register.assert_not_called()
 
 
 class BuildScriptTests(unittest.TestCase):
@@ -154,6 +189,15 @@ class BuildScriptTests(unittest.TestCase):
         self.assertNotIn("CC", environment)
         self.assertNotIn("CXX", environment)
         self.assertNotIn("/untrusted/bin", environment["PATH"])
+
+    def test_darwin_build_rewrites_the_linker_uuid_from_the_go_build_id(self) -> None:
+        go = Path("/private/go/bin/go")
+        output = Path("/private/output")
+        darwin = BUILD.go_build_command(go, output, ("darwin", "arm64"))
+        windows = BUILD.go_build_command(go, output, ("windows", "amd64"))
+        self.assertIn("-ldflags=-B=gobuildid", darwin)
+        self.assertNotIn("-ldflags", " ".join(windows))
+        self.assertNotIn("-buildid=", " ".join(darwin + windows))
 
 
 if __name__ == "__main__":
