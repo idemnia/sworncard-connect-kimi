@@ -53,10 +53,11 @@ def work_runtime():
 
 def register(connection, plugin, runtime):
     name = "sworncard-work-" + hashlib.sha256(connection.encode("ascii")).hexdigest()[:20]
-    if plugin.get("pluginId") != name or not Path(plugin.get("pluginDir", "")).is_absolute():
+    directory = plugin.get("pluginDir") if isinstance(plugin, dict) else None
+    if (not isinstance(plugin, dict) or plugin.get("pluginId") != name or
+            not isinstance(directory, str) or not Path(directory).is_absolute()):
         raise RuntimeError("The local client did not return its personal plugin directory")
     node, cli, validator, share = runtime
-    directory = plugin["pluginDir"]
     subprocess.run([sys.executable, "-I", "-B", validator, directory],
                    check=True, stdout=subprocess.DEVNULL)
     cmd = [node, cli, "kimi-plugin", "register-personal", directory, "--share-dir", share, "--json"]
@@ -71,24 +72,33 @@ def register(connection, plugin, runtime):
     return link
 
 
-def setup(connection):
-    if not re.fullmatch(r"pc_[A-Za-z0-9_-]{43}", connection):
-        raise RuntimeError("Copy the connection command with its public ID from the cabinet")
+def setup(connection=None):
+    if connection is not None and (not isinstance(connection, str) or not re.fullmatch(r"pc_[A-Za-z0-9_-]{43}", connection)):
+        raise RuntimeError("Invalid explicit SwornCard connection ID")
     runtime = work_runtime()
     with tempfile.TemporaryDirectory(prefix="sworncard-work-") as folder:
         binary = Path(folder) / ("sworncard-work.exe" if sys.platform == "win32" else "sworncard-work")
         subprocess.run([sys.executable, "-I", "-B", Path(__file__).with_name("build.py"), binary], check=True)
-        # Only the native program accesses the PAT. Its stdout contract is pluginId and pluginDir.
-        result = subprocess.run([binary, "setup", connection], check=True, stdout=subprocess.PIPE, encoding="utf-8")
-        link = register(connection, json.loads(result.stdout), runtime)
+        # Only the native program accesses the PAT. Its stdout contains public registration data.
+        command = [binary, "setup"]
+        if connection is not None:
+            command.append(connection)
+        result = subprocess.run(command, check=True, stdout=subprocess.PIPE, encoding="utf-8")
+        plugin = json.loads(result.stdout)
+        selected = plugin.get("connectionId") if isinstance(plugin, dict) else None
+        if not isinstance(selected, str) or not re.fullmatch(r"pc_[A-Za-z0-9_-]{43}", selected):
+            raise RuntimeError("The local client did not return its public connection ID")
+        if connection is not None and selected != connection:
+            raise RuntimeError("PAT does not match the connection selected in the cabinet")
+        link = register(selected, plugin, runtime)
     print(link)
 
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) != 2:
-            raise RuntimeError("Usage: setup.py <public connection ID>")
-        setup(sys.argv[1])
+        if len(sys.argv) > 2:
+            raise RuntimeError("Usage: setup.py [public connection ID]")
+        setup(sys.argv[1] if len(sys.argv) == 2 else None)
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         # The helper and the vendor CLI report the failing step on stderr.
         sys.exit(str(exc) if isinstance(exc, RuntimeError) else "Kimi Work setup did not complete")

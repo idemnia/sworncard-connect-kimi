@@ -19,14 +19,23 @@ const endpoint = "https://connect.sworncard.ru/mcp"
 var connectionID = regexp.MustCompile(`^pc_[A-Za-z0-9_-]{43}$`)
 var personalToken = regexp.MustCompile(`^scpat1\.(pc_[A-Za-z0-9_-]{43})\.[A-Za-z0-9_-]{43}$`)
 
-func matchesConnection(token, id string) bool {
+func connectionFromPAT(token string) (string, bool) {
 	parts := personalToken.FindStringSubmatch(token)
-	return len(parts) == 2 && parts[1] == id
+	if len(parts) != 2 {
+		return "", false
+	}
+	return parts[1], true
+}
+
+func matchesConnection(token, id string) bool {
+	connection, ok := connectionFromPAT(token)
+	return ok && connection == id
 }
 
 type registration struct {
-	PluginID  string `json:"pluginId"`
-	PluginDir string `json:"pluginDir"`
+	ConnectionID string `json:"connectionId"`
+	PluginID     string `json:"pluginId"`
+	PluginDir    string `json:"pluginDir"`
 }
 
 func programName() string {
@@ -80,7 +89,7 @@ func preparePlugin(base, exe, id string) (registration, error) {
 	build := sha256.Sum256(files[programName()])
 	root := filepath.Join(base, "Idemnia", "SwornCard", "KimiWork", fmt.Sprintf("v%s-%x", version, build[:12]), "personal")
 	path := filepath.Join(root, name)
-	info := registration{name, path}
+	info := registration{ConnectionID: id, PluginID: name, PluginDir: path}
 	if err = os.MkdirAll(root, 0700); err != nil {
 		return info, err
 	}
@@ -127,7 +136,18 @@ func preparePlugin(base, exe, id string) (registration, error) {
 	return info, nil
 }
 
-func setup(id string, out io.Writer) error {
+func selectedConnection(token, explicit string) (string, error) {
+	id, ok := connectionFromPAT(token)
+	if !ok {
+		return "", errors.New("invalid SwornCard personal access token")
+	}
+	if explicit != "" && explicit != id {
+		return "", errors.New("PAT does not match the connection selected in the cabinet")
+	}
+	return id, nil
+}
+
+func setup(explicit string, out io.Writer) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return errors.New("cannot locate the Work client")
@@ -140,8 +160,9 @@ func setup(id string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if !matchesConnection(token, id) {
-		return errors.New("PAT does not match the connection selected in the cabinet")
+	id, err := selectedConnection(token, explicit)
+	if err != nil {
+		return err
 	}
 	reg, err := preparePlugin(base, exe, id)
 	if err != nil {
@@ -154,13 +175,23 @@ func setup(id string, out io.Writer) error {
 }
 
 func run(args []string) error {
-	if len(args) != 2 || !connectionID.MatchString(args[1]) {
-		return errors.New("usage: sworncard-work setup|serve <connectionId>")
+	if len(args) == 0 {
+		return errors.New("usage: sworncard-work setup [connectionId] | serve <connectionId>")
 	}
 	switch args[0] {
 	case "setup":
-		return setup(args[1], os.Stdout)
+		if len(args) > 2 || (len(args) == 2 && !connectionID.MatchString(args[1])) {
+			return errors.New("usage: sworncard-work setup [connectionId]")
+		}
+		explicit := ""
+		if len(args) == 2 {
+			explicit = args[1]
+		}
+		return setup(explicit, os.Stdout)
 	case "serve":
+		if len(args) != 2 || !connectionID.MatchString(args[1]) {
+			return errors.New("usage: sworncard-work serve <connectionId>")
+		}
 		return serve(os.Stdin, os.Stdout, newClient(args[1], readPAT))
 	default:
 		return errors.New("unsupported Work client command")
