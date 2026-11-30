@@ -131,6 +131,37 @@ func TestDiscoveryAndBalanceOverStdio(t *testing.T) {
 	}
 }
 
+func TestPATSelectsAndBindsItsConnection(t *testing.T) {
+	firstID := "pc_" + randomPart(t)
+	secondID := "pc_" + randomPart(t)
+	firstPAT := "scpat1." + firstID + "." + randomPart(t)
+	secondPAT := "scpat1." + secondID + "." + randomPart(t)
+
+	for _, test := range []struct {
+		name, pat, explicit, want string
+	}{
+		{"first PAT", firstPAT, "", firstID},
+		{"second PAT", secondPAT, "", secondID},
+		{"repeat first binding", firstPAT, "", firstID},
+		{"matching explicit connection", firstPAT, firstID, firstID},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := selectedConnection(test.pat, test.explicit)
+			if err != nil || got != test.want {
+				t.Fatalf("selected connection = %q, %v; want %q", got, err, test.want)
+			}
+		})
+	}
+	if _, err := selectedConnection(firstPAT, secondID); err == nil {
+		t.Fatal("accepted a PAT for a different explicit connection")
+	}
+	for _, malformed := range []string{"", "scpat1." + firstID, "scpat1." + firstID + ".short", "other." + firstID + "." + randomPart(t)} {
+		if _, err := selectedConnection(malformed, ""); err == nil {
+			t.Fatal("accepted a malformed PAT")
+		}
+	}
+}
+
 func TestRedirectAndUnconfirmedResponses(t *testing.T) {
 	id := "pc_" + randomPart(t)
 	secret := "scpat1." + id + "." + randomPart(t)
@@ -177,7 +208,7 @@ func TestInstallManifestAndRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	again, err := preparePlugin(dir, exe, id)
-	if err != nil || again != reg {
+	if err != nil || again != reg || reg.ConnectionID != id {
 		t.Fatal("rotation changed source")
 	}
 	other, err := preparePlugin(dir, exe, "pc_"+randomPart(t))

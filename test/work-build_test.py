@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import io
 import json
@@ -34,19 +35,23 @@ SETUP_SPEC.loader.exec_module(SETUP)
 
 
 class SetupTests(unittest.TestCase):
-    def test_dialog_and_registration_share_the_public_connection(self):
+    def test_dialog_selects_and_registration_uses_the_public_connection(self):
         connection = "pc_" + "A" * 43
-        manifest = {"pluginId": "fixture", "pluginDir": "fixture-dir"}
+        manifest = {
+            "connectionId": connection,
+            "pluginId": "sworncard-work-" + hashlib.sha256(connection.encode("ascii")).hexdigest()[:20],
+            "pluginDir": str(Path("/fixture-dir").resolve()),
+        }
         runtime = object()
         result = subprocess.CompletedProcess([], 0, stdout=json.dumps(manifest))
         with mock.patch.object(SETUP, "work_runtime", return_value=runtime), mock.patch.object(
             SETUP.subprocess, "run", return_value=result
         ) as run, mock.patch.object(SETUP, "register", return_value="fixture-link") as register, mock.patch("builtins.print") as output:
-            SETUP.setup(connection)
+            SETUP.setup()
         build, dialog = run.call_args_list
         self.assertEqual(build.args[0][:3], [sys.executable, "-I", "-B"])
         self.assertEqual(build.args[0][3].name, "build.py")
-        self.assertEqual(dialog.args[0], [build.args[0][-1], "setup", connection])
+        self.assertEqual(dialog.args[0], [build.args[0][-1], "setup"])
         self.assertFalse(Path(build.args[0][-1]).parent.exists())
         register.assert_called_once_with(connection, manifest, runtime)
         output.assert_called_once_with("fixture-link")
@@ -56,7 +61,31 @@ class SetupTests(unittest.TestCase):
             SETUP.subprocess, "run", side_effect=[None, subprocess.CalledProcessError(1, "native dialog")]
         ), mock.patch.object(SETUP, "register") as register:
             with self.assertRaises(subprocess.CalledProcessError):
-                SETUP.setup("pc_" + "A" * 43)
+                SETUP.setup()
+        register.assert_not_called()
+
+    def test_explicit_connection_is_preserved_and_must_match_the_native_result(self):
+        connection = "pc_" + "A" * 43
+        manifest = {
+            "connectionId": connection,
+            "pluginId": "sworncard-work-" + hashlib.sha256(connection.encode("ascii")).hexdigest()[:20],
+            "pluginDir": str(Path("/fixture-dir").resolve()),
+        }
+        result = subprocess.CompletedProcess([], 0, stdout=json.dumps(manifest))
+        with mock.patch.object(SETUP, "work_runtime", return_value=object()), mock.patch.object(
+            SETUP.subprocess, "run", return_value=result
+        ) as run, mock.patch.object(SETUP, "register", return_value="fixture-link") as register, mock.patch("builtins.print"):
+            SETUP.setup(connection)
+        self.assertEqual(run.call_args_list[1].args[0][-1], connection)
+        register.assert_called_once_with(connection, manifest, mock.ANY)
+
+        manifest["connectionId"] = "pc_" + "B" * 43
+        result = subprocess.CompletedProcess([], 0, stdout=json.dumps(manifest))
+        with mock.patch.object(SETUP, "work_runtime", return_value=object()), mock.patch.object(
+            SETUP.subprocess, "run", return_value=result
+        ), mock.patch.object(SETUP, "register") as register:
+            with self.assertRaises(RuntimeError):
+                SETUP.setup(connection)
         register.assert_not_called()
 
 
